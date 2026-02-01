@@ -1,0 +1,228 @@
+// ==UserScript==
+// @name         Monitor Radiología SJD (Final)
+// @namespace    http://tampermonkey.net/
+// @version      4.0
+// @description  Alarma de turno con selector de médico para Synapse SJD
+// @author       Dr. Code
+// @match        https://sjdcwm.synapsetimed.cl/*/ReportsList.aspx*
+// @grant        GM_notification
+// @grant        GM_xmlhttpRequest
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    // --- CONFIGURACIÓN ---
+    const REFRESH_TIME = 300; // 5 minutos (300 segundos)
+    const SONIDO_ALERTA = 'https://actions.google.com/sounds/v1/alarms/spaceship_alarm.ogg';
+
+    // Opcional: Para alertas al celular
+    const TELEGRAM_TOKEN = '';
+    const TELEGRAM_CHAT_ID = '';
+
+    // --- VALIDACIÓN DE ENTORNO ---
+    // Evitamos que corra en iframes ocultos o menús
+    if (window.location.href.indexOf('ReportsList.aspx') === -1) return;
+
+    console.log("✅ Monitor SJD: Iniciando en la lista de reportes...");
+
+    // --- ESTADO ---
+    // Guardamos configuración en memoria del navegador
+    let config = {
+        medico: localStorage.getItem('sjd_medico_target') || "TODOS",
+        vistos: JSON.parse(localStorage.getItem('sjd_estudios_vistos') || '[]')
+    };
+
+    // --- 1. CREAR EL PANEL VISUAL ---
+    function dibujarPanel() {
+        if (document.getElementById('monitor_panel_v4')) return;
+
+        let div = document.createElement('div');
+        div.id = 'monitor_panel_v4';
+        div.style = `
+            position: fixed; bottom: 10px; right: 10px; width: 240px;
+            background: #0f2027; color: white; border-radius: 8px;
+            z-index: 2147483647; padding: 15px;
+            box-shadow: 0 0 15px rgba(0,0,0,0.8);
+            font-family: Arial, sans-serif; border: 1px solid #2c3e50;
+        `;
+
+        div.innerHTML = `
+            <div style="font-weight:bold; color:#00d2d3; margin-bottom:10px; border-bottom:1px solid #333; padding-bottom:5px;">
+                ☢️ Monitor de Turno
+            </div>
+
+            <label style="font-size:11px; color:#bdc3c7;">Filtrar por Radiólogo:</label>
+            <select id="sel_medico" style="width:100%; padding:5px; margin-bottom:10px; color:#000;">
+                <option value="TODOS">-- TODOS (Cualquiera) --</option>
+            </select>
+
+            <div id="mon_estado" style="font-size:11px; color:#f1c40f; margin-bottom:10px;">
+                ⏳ Esperando carga...
+            </div>
+
+            <button id="btn_test" style="width:100%; background:#e67e22; border:none; color:white; padding:5px; cursor:pointer; border-radius:3px;">
+                🔊 Probar Sonido
+            </button>
+        `;
+
+        document.body.appendChild(div);
+
+        // Poblar la lista de médicos clonando la original de la página
+        setTimeout(() => {
+            let original = document.getElementById('ctl00_MainContent_ddlPhysician');
+            let miSelect = document.getElementById('sel_medico');
+
+            if (original) {
+                // Copiar opciones
+                for (let i = 0; i < original.options.length; i++) {
+                    let opt = original.options[i];
+                    if (opt.value !== "0" && opt.text.trim() !== "") {
+                        let newOpt = document.createElement('option');
+                        newOpt.value = opt.text.toUpperCase();
+                        newOpt.text = opt.text;
+                        miSelect.appendChild(newOpt);
+                    }
+                }
+                // Restaurar selección guardada
+                miSelect.value = config.medico;
+            }
+
+            // Evento cambio de médico
+            miSelect.addEventListener('change', function() {
+                config.medico = this.value;
+                localStorage.setItem('sjd_medico_target', this.value);
+                document.getElementById('mon_estado').innerText = "✅ Objetivo actualizado. Reseteando...";
+
+                // Al cambiar de médico, "olvidamos" los vistos anteriores para re-escanear
+                config.vistos = [];
+                localStorage.setItem('sjd_estudios_vistos', '[]');
+                ejecutarEscaneo(true); // Escaneo silencioso inmediato
+            });
+
+            // Evento Test Audio
+            document.getElementById('btn_test').addEventListener('click', (e) => {
+                e.preventDefault();
+                reproducirAlarma(true);
+            });
+
+        }, 2000); // Dar tiempo a que ASP.NET cargue su dropdown
+    }
+
+    // --- 2. LÓGICA DE DETECCIÓN ---
+    function ejecutarEscaneo(silencioso = false) {
+        let filas = document.querySelectorAll('tr.datatablebody'); // Selector específico de tu tabla
+        let estadoDiv = document.getElementById('mon_estado');
+        let ahoraEnPantalla = [];
+        let contadorFiltrados = 0;
+
+        if (filas.length === 0) {
+            if(estadoDiv) estadoDiv.innerText = "⚠️ No veo la tabla aún...";
+            return;
+        }
+
+        filas.forEach(fila => {
+            // Buscamos el checkbox con el ID único
+            let chk = fila.querySelector('input.__chk_study_item');
+            if (!chk) return;
+
+            let idAcceso = chk.getAttribute('data-accessionnb');
+            let textoFila = fila.innerText.toUpperCase(); // Todo el texto (Nombre, Médico, Examen)
+
+            // Lógica de Filtro
+            if (config.medico === "TODOS" || textoFila.includes(config.medico)) {
+                ahoraEnPantalla.push(idAcceso);
+                contadorFiltrados++;
+            }
+        });
+
+        // Detectar nuevos (Están en pantalla AHORA y NO estaban en la memoria)
+        let nuevos = ahoraEnPantalla.filter(id => !config.vistos.includes(id));
+
+        if (nuevos.length > 0) {
+            // ¡NUEVO PACIENTE!
+            config.vistos = [...config.vistos, ...nuevos]; // Agregamos a memoria
+            localStorage.setItem('sjd_estudios_vistos', JSON.stringify(config.vistos));
+
+            if (!silencioso) {
+                if(estadoDiv) {
+                    estadoDiv.innerHTML = `🚨 <b>${nuevos.length} NUEVOS!</b>`;
+                    estadoDiv.style.color = "red";
+                }
+                reproducirAlarma();
+                enviarTelegram(nuevos.length);
+            }
+        } else {
+            // Nada nuevo
+            if(estadoDiv && !silencioso) {
+                estadoDiv.innerText = `Vigilando ${contadorFiltrados} estudios... (${new Date().toLocaleTimeString('es-CL', {hour:'2-digit', minute:'2-digit'})})`;
+                estadoDiv.style.color = "#00d2d3";
+            }
+            // Actualizamos la memoria para que coincida con lo actual (maneja si sacas pacientes de la lista)
+            // Solo guardamos los IDs que cumplen el filtro del médico actual
+            localStorage.setItem('sjd_estudios_vistos', JSON.stringify(ahoraEnPantalla));
+            config.vistos = ahoraEnPantalla;
+        }
+    }
+
+    // --- 3. ALARMA Y NOTIFICACIÓN ---
+    function reproducirAlarma(esTest = false) {
+        let audio = new Audio(SONIDO_ALERTA);
+        audio.volume = 1.0;
+
+        if (!esTest) audio.loop = true; // Loop infinito hasta que aceptes
+
+        let playPromise = audio.play();
+        if (playPromise !== undefined) {
+            playPromise.catch(error => {
+                console.log("Audio bloqueado. Haz click en la página.");
+            });
+        }
+
+        if (!esTest) {
+            // Usamos setTimeout para no bloquear el hilo inmediatamente
+            setTimeout(() => {
+                alert("🚨 ¡NUEVO ESTUDIO ASIGNADO! 🚨\n\nRevisa la lista de trabajo.");
+                audio.pause();
+                audio.currentTime = 0;
+            }, 500);
+        }
+    }
+
+    function enviarTelegram(cantidad) {
+        if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) return;
+        let mensaje = `🚨 *RADIOLOGÍA SJD* 🚨%0A%0ASe encontraron *${cantidad}* nuevos estudios.%0AFiltrado por: ${config.medico}`;
+
+        GM_xmlhttpRequest({
+            method: "GET",
+            url: `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage?chat_id=${TELEGRAM_CHAT_ID}&text=${mensaje}&parse_mode=Markdown`
+        });
+    }
+
+    // --- 4. RECARGA AUTOMÁTICA ---
+    function recargarLista() {
+        let btn = document.getElementById('ctl00_MainContent_lkSearch');
+        if (btn) {
+            console.log("Monitor SJD: Recargando lista vía botón...");
+            btn.click();
+        } else {
+            console.log("Monitor SJD: Botón no encontrado, recarga completa.");
+            location.reload();
+        }
+    }
+
+    // --- 5. INICIALIZACIÓN ---
+
+    // Dibujar panel al cargar
+    setTimeout(dibujarPanel, 2000);
+
+    // Ciclo de revisión visual (Rápido: cada 2 segundos revisa si cambió algo visualmente)
+    setInterval(() => {
+        dibujarPanel(); // Se asegura que el panel exista (por si el update panel de ASP.NET lo borró)
+        ejecutarEscaneo(false);
+    }, 2000);
+
+    // Ciclo de recarga del servidor (Lento: cada 5 minutos)
+    setInterval(recargarLista, REFRESH_TIME * 1000);
+
+})();
