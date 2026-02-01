@@ -14,7 +14,7 @@
 
     // --- CONFIGURACIÓN ---
     const REFRESH_TIME = 300; // 5 minutos (300 segundos)
-    const SONIDO_ALERTA = 'https://actions.google.com/sounds/v1/alarms/spaceship_alarm.ogg';
+    const SONIDO_ALERTA = 'https://actions.google.com/sounds/v1/alarms/digital_watch_alarm_long.ogg';
 
     // Opcional: Para alertas al celular
     const TELEGRAM_TOKEN = '';
