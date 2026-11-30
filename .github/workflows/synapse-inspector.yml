@@ -25,7 +25,12 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Instalar SDK de Android 35
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$(find "$sdk/cmdline-tools" -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          test -n "$sdkmanager"
+          "$sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          printf 'ANDROID_HOME=%s\n' "$sdk" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
