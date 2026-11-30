@@ -1,0 +1,13 @@
+<resources>
+    <color name="synapse_graphite">#363636</color>
+    <color name="synapse_red">#B10000</color>
+    <color name="synapse_canvas">#F4F4F4</color>
+    <style name="Theme.Synapse" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/synapse_red</item>
+        <item name="android:windowBackground">@color/synapse_canvas</item>
+        <item name="android:navigationBarColor">@color/synapse_canvas</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@color/synapse_canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
